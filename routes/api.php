@@ -53,6 +53,8 @@ Route::middleware(
                 'show',
             ]
         );
+        
+        
 
         Route::post(
             '/sync/students/{student}/fingerprint',
@@ -61,4 +63,8 @@ Route::middleware(
                 'store',
             ]
         );
+        
+        
+        
+    
     });

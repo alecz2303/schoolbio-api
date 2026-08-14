@@ -51,6 +51,13 @@ class StudentBiometricController extends Controller
         }
 
         try {
+            /*
+             * Laravel descifra la copia central y entrega el
+             * template Base64 únicamente al dispositivo autenticado.
+             *
+             * SchoolBio Connect volverá a cifrar el template con
+             * el DPAPI local de la PC que lo descargó.
+             */
             $templateBase64 =
                 Crypt::decryptString(
                     $biometric->template_encrypted
@@ -83,7 +90,7 @@ class StudentBiometricController extends Controller
             ],
 
             'biometric' => [
-                'template_base64' =>
+                'biometric_data' =>
                     $templateBase64,
 
                 'template_hash' =>
@@ -108,6 +115,8 @@ class StudentBiometricController extends Controller
         Request $request,
         Student $student
     ): JsonResponse {
+        
+        
         $device =
             $this->resolveDevice(
                 $request
@@ -120,7 +129,7 @@ class StudentBiometricController extends Controller
 
         $validated =
             $request->validate([
-                'template_base64' => [
+                'biometric_data' => [
                     'required',
                     'string',
                     'max:100000',
@@ -136,7 +145,7 @@ class StudentBiometricController extends Controller
         $templateBytes =
             base64_decode(
                 $validated[
-                    'template_base64'
+                    'biometric_data'
                 ],
                 true
             );
@@ -146,19 +155,14 @@ class StudentBiometricController extends Controller
             strlen($templateBytes) === 0
         ) {
             throw ValidationException::withMessages([
-                'template_base64' =>
+                'biometric_data' =>
                     'El template biométrico no es Base64 válido.',
             ]);
         }
 
-        /*
-         * Evitamos payloads absurdamente grandes.
-         * Un template DigitalPersona es pequeño;
-         * 64 KiB deja margen suficiente.
-         */
         if (strlen($templateBytes) > 65536) {
             throw ValidationException::withMessages([
-                'template_base64' =>
+                'biometric_data' =>
                     'El template biométrico excede el tamaño permitido.',
             ]);
         }
@@ -172,10 +176,66 @@ class StudentBiometricController extends Controller
         $existing =
             StudentBiometric::query()
                 ->where(
+                    'school_id',
+                    $device->school_id
+                )
+                ->where(
                     'student_id',
                     $student->id
                 )
                 ->first();
+
+
+        /*
+         * =========================================================
+         * SUBIDA IDEMPOTENTE
+         * =========================================================
+         *
+         * Si una PC reintenta exactamente el mismo template
+         * (por ejemplo, porque perdió la respuesta HTTP anterior),
+         * no incrementamos la versión innecesariamente.
+         */
+        if (
+            $existing &&
+            hash_equals(
+                (string) $existing->template_hash,
+                $templateHash
+            )
+        ) {
+            $existing->update([
+                'format' =>
+                    $validated[
+                        'format'
+                    ] ?? $existing->format,
+
+                'uploaded_by_device_id' =>
+                    $device->id,
+            ]);
+
+            return response()->json([
+                'success' => true,
+
+                'message' =>
+                    'La huella biométrica ya estaba sincronizada.',
+
+                'biometric' => [
+                    'template_hash' =>
+                        $existing->template_hash,
+
+                    'format' =>
+                        $existing->format,
+
+                    'version' =>
+                        $existing->version,
+
+                    'updated_at' =>
+                        optional(
+                            $existing->updated_at
+                        )->toIso8601String(),
+                ],
+            ]);
+        }
+
 
         $nextVersion =
             $existing
@@ -185,16 +245,15 @@ class StudentBiometricController extends Controller
         $biometric =
             StudentBiometric::updateOrCreate(
                 [
+                    'school_id' =>
+                        $device->school_id,
+
                     'student_id' =>
                         $student->id,
                 ],
                 [
-                    'school_id' =>
-                        $device->school_id,
-
                     /*
-                     * Ciframos el Base64 utilizando
-                     * la APP_KEY de Laravel.
+                     * La copia central se cifra con APP_KEY.
                      */
                     'template_encrypted' =>
                         Crypt::encryptString(
@@ -271,8 +330,8 @@ class StudentBiometricController extends Controller
         Device $device
     ): void {
         if (
-            (int)$student->school_id !==
-            (int)$device->school_id
+            (int) $student->school_id !==
+            (int) $device->school_id
         ) {
             abort(
                 404,

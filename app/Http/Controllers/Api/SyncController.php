@@ -317,7 +317,7 @@ class SyncController extends Controller
                                     $biometric?->format,
 
                                 'version' =>
-                                    $biometric?->version,
+                                    $biometric?->version  ?? 0,
 
                                 'updated_at' =>
                                     optional(
